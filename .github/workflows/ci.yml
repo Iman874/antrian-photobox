@@ -48,21 +48,6 @@ jobs:
     name: E2E di MySQL throwaway
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    services:
-      mysql:
-        image: mariadb:11
-        env:
-          MARIADB_ROOT_PASSWORD: root
-          MARIADB_DATABASE: antrian_photobox_ci
-          MARIADB_USER: antrian
-          MARIADB_PASSWORD: antrian
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd="mariadb-admin ping -h 127.0.0.1 -uroot -proot"
-          --health-interval=5s
-          --health-timeout=5s
-          --health-retries=30
     env:
       NODE_ENV: test
       DB_HOST: 127.0.0.1
@@ -80,6 +65,35 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+
+      # MariaDB dari repo Ubuntu runner, bukan service container Docker.
+      # Alasan terukur (run 49903610577): docker pull mariadb:11 kena
+      # "429 Too Many Requests" dari Docker Hub sehingga job mati sebelum test.
+      - name: Pasang MariaDB dari apt runner
+        run: |
+          sudo systemctl stop mysql 2>/dev/null || true
+          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive \
+            apt-get install -y -qq mariadb-server
+          sudo systemctl start mariadb
+          for i in $(seq 1 30); do
+            sudo mysqladmin ping >/dev/null 2>&1 && break
+            sleep 1
+          done
+          sudo mysqladmin ping
+
+      - name: Siapkan database dan user uji
+        run: |
+          sudo mysql <<'SQL'
+          CREATE DATABASE IF NOT EXISTS antrian_photobox_ci
+            CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+          CREATE USER IF NOT EXISTS 'antrian'@'localhost' IDENTIFIED BY 'antrian';
+          CREATE USER IF NOT EXISTS 'antrian'@'127.0.0.1' IDENTIFIED BY 'antrian';
+          GRANT ALL PRIVILEGES ON antrian_photobox_ci.* TO 'antrian'@'localhost';
+          GRANT ALL PRIVILEGES ON antrian_photobox_ci.* TO 'antrian'@'127.0.0.1';
+          FLUSH PRIVILEGES;
+          SQL
+          mysql -h 127.0.0.1 -u antrian -pantrian -D antrian_photobox_ci -e 'SELECT 1' >/dev/null
+          echo "DB uji siap"
 
       - name: Pasang dependency
         run: npm ci
