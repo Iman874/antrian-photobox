@@ -570,6 +570,7 @@ Semua ini **otomatis** dipasang dan dijalankan workflow pada deploy pertama (dan
 |---|---|---|
 | Node.js `NODE_VERSION` + npm | `provision-server.sh` | Tarball resmi ke `/usr/local`, bukan apt (apt/NodeSource pernah macet di box ini) |
 | PM2 global | `provision-server.sh` | Dipakai `ecosystem.config.js`, tidak ikut `npm ci --omit=dev` |
+| `pm2-logrotate` | `provision-server.sh` | Log dibatasi 10 MB per berkas, 5 arsip terkompresi |
 | rsync | `provision-server.sh` | Transport kode dari runner ke server |
 | Klien `mysql` | `provision-server.sh` | Dipakai pembuatan database |
 | MySQL/MariaDB server | `provision-server.sh` | Dipasang **hanya bila belum ada**; instalasi yang sudah dipakai service lain tidak disentuh |
@@ -667,9 +668,9 @@ Izin token fine-grained yang dibutuhkan script: `Secrets` Read and write, `Varia
 2. **Validasi secrets wajib** - berhenti bila `SSH_HOST`/`SSH_USER`/`SSH_PRIVATE_KEY` kosong.
 3. **Siapkan SSH** - tulis private key ke runner, `ssh-keyscan` host.
 4. **Pastikan folder aplikasi ada** (`mkdir -p $APP_DIR`).
-5. **Pasang prasyarat server** - Node tarball, npm, PM2, rsync, klien mysql, MySQL/MariaDB bila belum ada, nginx, certbot.
+5. **Pasang prasyarat server** - Node tarball, npm, PM2, `pm2-logrotate`, rsync, klien mysql, MySQL/MariaDB bila belum ada, nginx, certbot.
 6. **Cek prasyarat** - `rsync pm2 npm curl nginx certbot` harus ada di PATH.
-7. **Kirim kode (rsync)** - `--delete`, mengecualikan `.env*`, `node_modules/`, `.git/`, `logs/`, `*.log`.
+7. **Kirim kode (rsync)** - `--delete`, mengecualikan `.env*`, `.github/`, `node_modules/`, `.git/`, `logs/`, `*.log`.
 8. **Pastikan `.env` ada** - ditulis dari secrets bila belum ada atau `sync_env` diminta; versi lama dicadang `.env.bak-<timestamp>`.
 9. **Pastikan database dan user siap** - `ensure-database.sh` dari nilai `.env`.
 10. **Pasang dependency, reload PM2, verifikasi sehat** - `npm ci --omit=dev`, `pm2 startOrReload`, tunggu HTTP 200 di `127.0.0.1:$APP_PORT`.
@@ -696,6 +697,7 @@ Dispatch manual `Deploy Production` dengan `ref` = commit atau tag yang terakhir
 - Data antrian lama tidak dimigrasikan. Untuk server pindahan, dump-restore manual dilakukan sebelum deploy pertama (bagian 5).
 - `provision-https.sh` hanya menulis vhost milik `DOMAIN` itu sendiri. Bila ada vhost lain dengan `server_name` sama, skrip berhenti dan menampilkan daftar berkasnya tanpa menimpa apa pun.
 - rsync memakai `--delete`; berkas lain di folder aplikasi yang tidak ada di repo akan dihapus (kecuali yang dikecualikan).
+- Skrip sementara di `/tmp` server (`antrian-*.sh`) dihapus oleh langkah terakhir workflow, termasuk saat deploy gagal.
 
 ### 15.8 Provision nginx dan HTTPS
 
@@ -725,7 +727,7 @@ nslookup antrian.photobox.monoframe.id 8.8.8.8
 |---|---|---|
 | `.github/workflows/ci.yml` | GitHub runner | Sintaks JS, unit test, E2E di MariaDB throwaway |
 | `.github/workflows/deploy.yml` | GitHub runner | Orkestrasi deploy: SSH, rsync, panggil skrip di server |
-| `.github/scripts/provision-server.sh` | server | Node tarball, npm, PM2, rsync, klien mysql, MySQL/MariaDB (bila belum ada), nginx, certbot |
+| `.github/scripts/provision-server.sh` | server | Node tarball, npm, PM2, `pm2-logrotate`, rsync, klien mysql, MySQL/MariaDB (bila belum ada), nginx, certbot |
 | `.github/scripts/ensure-database.sh` | server | Baca `.env`, buat database/user/grant, samakan password, uji login |
 | `.github/scripts/deploy-remote.sh` | server | `npm ci --omit=dev`, `pm2 startOrReload`, health check HTTP 200 |
 | `.github/scripts/provision-https.sh` | server | Vhost nginx (SSE-ready), sertifikat Let's Encrypt, timer renewal |

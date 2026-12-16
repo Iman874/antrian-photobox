@@ -67,6 +67,18 @@ else
     echo "[setup] PM2 $(pm2 -v 2>/dev/null || echo '?') sudah ada"
 fi
 
+# Log PM2 tumbuh tanpa batas bila rotate tidak diatur. 10 MB per berkas dan
+# 5 arsip cukup untuk aplikasi ini dan mencegah disk penuh di box bersama.
+if ! pm2 ls 2>/dev/null | grep -q pm2-logrotate; then
+    echo "[setup] memasang pm2-logrotate"
+    pm2 install pm2-logrotate >/dev/null
+    pm2 set pm2-logrotate:max_size 10M >/dev/null
+    pm2 set pm2-logrotate:retain 5 >/dev/null
+    pm2 set pm2-logrotate:compress true >/dev/null
+else
+    echo "[setup] pm2-logrotate sudah terpasang"
+fi
+
 # Paket yang tidak bisa dihindari lewat apt. needrestart dimatikan karena memindai
 # ulang seluruh service di box bersama (nginx + php-fpm) dan lambat.
 export DEBIAN_FRONTEND=noninteractive
