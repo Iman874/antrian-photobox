@@ -79,7 +79,24 @@ if ! command -v rsync >/dev/null; then
 fi
 
 # Klien mysql dipakai langkah pembuatan database di workflow. Server DB sendiri
-# (MariaDB/MySQL) prasyarat mesin, bukan urusan deploy aplikasi ini.
+# dipasang hanya bila belum ada: box bersama bisa sudah menjalankan MySQL/MariaDB
+# untuk aplikasi lain (mis. backend_v4), dan purge di sana akan mematikan layanan
+# yang tidak ada hubungannya dengan antrian.
+mysql_server_present() {
+    systemctl list-unit-files --type=service 2>/dev/null \
+        | grep -qE '^(mysql|mariadb)\.service' && return 0
+    command -v mysqld >/dev/null || command -v mariadbd >/dev/null
+}
+
+if ! mysql_server_present; then
+    echo "[setup] MySQL/MariaDB belum ada, memasang mariadb-server"
+    apt-get update -qq
+    apt-get install "${APT_OPTS[@]}" mariadb-server
+    systemctl enable --now mariadb 2>/dev/null || systemctl enable --now mysql
+else
+    echo "[setup] MySQL/MariaDB sudah terpasang, tidak disentuh"
+fi
+
 if ! command -v mysql >/dev/null; then
     echo "[setup] memasang klien mysql"
     apt-get update -qq
