@@ -18,6 +18,11 @@ NODE_MAJOR="${NODE_MAJOR:-20}"
 MIN_NODE_MAJOR=18
 export PATH="$PATH:/usr/local/bin:/usr/bin:/bin:/snap/bin"
 export DEBIAN_FRONTEND=noninteractive
+# needrestart di Ubuntu memindai ulang seluruh service setelah apt dan di box
+# bersama (nginx + php-fpm backend_v4) langkah itu butuh menit. Deploy tidak butuh
+# itu; service penting direstart eksplisit oleh langkah lain.
+export NEEDRESTART_SUSPEND=1
+APT_OPTS=(-y -qq -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold)
 
 node_major() {
     command -v node >/dev/null || { echo 0; return; }
@@ -32,25 +37,25 @@ done
 if [ "${#base_pkgs[@]}" -gt 0 ]; then
     echo "[setup] memasang paket dasar: ${base_pkgs[*]}"
     apt-get update -qq
-    apt-get install -y -qq "${base_pkgs[@]}"
+    apt-get install "${APT_OPTS[@]}" "${base_pkgs[@]}"
 fi
 
 if [ "$(node_major)" -lt "$NODE_MAJOR" ]; then
     echo "[setup] mencoba NodeSource untuk Node.js $NODE_MAJOR"
     if curl -fsSL "https://deb.nodesource.com/setup_${NODE_MAJOR}.x" -o /tmp/nodesource_setup.sh \
         && bash /tmp/nodesource_setup.sh \
-        && apt-get install -y -qq nodejs; then
+        && apt-get install "${APT_OPTS[@]}" nodejs; then
         echo "[setup] NodeSource terpasang"
     else
         echo "[setup] NodeSource gagal, memakai paket distro"
-        apt-get install -y -qq nodejs npm
+        apt-get install "${APT_OPTS[@]}" nodejs npm
     fi
 fi
 
 # npm kadang tidak ikut paket nodejs (mis. saat node dipasang sebelum NodeSource).
 if ! command -v npm >/dev/null; then
     echo "[setup] npm belum ada, memasang paket npm"
-    apt-get install -y -qq npm
+    apt-get install "${APT_OPTS[@]}" npm
 fi
 
 if [ "$(node_major)" -lt "$MIN_NODE_MAJOR" ]; then
