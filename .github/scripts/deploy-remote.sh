@@ -35,6 +35,25 @@ echo "[deploy] reload PM2 ($APP_NAME)"
 pm2 startOrReload ecosystem.config.js --env production
 pm2 save
 
+# Autostart setelah reboot. pm2 startup menulis unit systemd dan hanya perlu
+# dipasang sekali, tetapi menjalankannya tiap deploy aman (idempotent): pm2
+# mendeteksi unit yang sudah benar lalu tidak menulis ulang. Tanpa ini server
+# yang reboot membuat aplikasi mati sampai ada yang login dan start manual.
+echo "[deploy] memastikan autostart systemd (pm2 startup)"
+startup_cmd=$(pm2 startup systemd -u "$(id -un)" --hp "$HOME" 2>&1 | grep -E '^sudo (env PATH=.* )?[^ ]*pm2 startup' | head -1 || true)
+if [ -n "$startup_cmd" ]; then
+    echo "[deploy] menjalankan perintah startup: $startup_cmd"
+    eval "${startup_cmd#sudo }" || { echo "[deploy] GAGAL: pm2 startup gagal dijalankan" >&2; exit 1; }
+else
+    echo "[deploy] unit systemd pm2 sudah benar"
+fi
+service_name="pm2-$(id -un)"
+if systemctl is-enabled --quiet "$service_name" 2>/dev/null; then
+    echo "[deploy] $service_name enabled"
+else
+    echo "[deploy] peringatan: $service_name tidak enabled, autostart reboot tidak aktif" >&2
+fi
+
 echo "[deploy] menunggu aplikasi sehat di 127.0.0.1:$APP_PORT"
 for _ in $(seq 1 30); do
     code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$APP_PORT/api/stats/Studio%20Utama" || true)
