@@ -1,9 +1,17 @@
 # How To Deploy — Antrian Photobox (Node.js + Express + MySQL/MariaDB)
 
-Panduan deploy production ke VPS Linux: sekali jalan lewat `deploy.sh`, manual langkah per langkah, atau otomatis lewat GitHub Actions (bagian 15). Dokumen ini juga memuat gotcha yang terbukti dari isi repo ini supaya tidak terulang.
+Panduan deploy production ke VPS Linux. Tiga jalur:
+
+| Jalur | Untuk siapa | Bagian |
+|---|---|---|
+| **GitHub Actions** (disarankan) | Deploy rutin dan server baru; cukup isi secrets/variables sekali | 15 |
+| `deploy.sh` sekali jalan | Server tanpa GitHub Actions | 2 |
+| Manual langkah per langkah | Debug atau setup khusus | 4-11 |
+
+Dokumen ini juga memuat gotcha yang terbukti dari isi repo ini supaya tidak terulang.
 
 Domain produksi: `antrian.photobox.monoframe.id`
-Dokumen: diperbarui 2026-11-08, bagian GitHub Actions ditambahkan 2026-12-17. Perintah di blok `bash` dijalankan sebagai `root` DI SERVER, kecuali ditulis "dari laptop".
+Dokumen: diperbarui 2026-12-17 (bagian 15 ditulis ulang sesuai pipeline otomatis). Perintah di blok `bash` dijalankan sebagai `root` DI SERVER, kecuali ditulis "dari laptop".
 
 ---
 
@@ -534,100 +542,193 @@ curl -s "http://127.0.0.1:3000/api/stats/Studio%20Utama"; echo
 
 ## 15. Deploy lewat GitHub Actions
 
-Bagian ini menjelaskan pipeline otomatis di `.github/workflows/`. Targetnya sama dengan bagian 2: VPS `103.123.62.39`, folder `/var/www/monobox/antrian-photobox`, PM2 fork 1 proses, port 3000.
+Bagian ini menjelaskan pipeline otomatis di `.github/workflows/`. Target default sama dengan bagian 2: VPS `103.123.62.39`, folder `/var/www/monobox/antrian-photobox`, PM2 fork 1 proses, port 3000, domain `antrian.photobox.monoframe.id`.
+
+Sasaran desain: **server kosong + isi secrets/variables di GitHub = deploy penuh berhasil**, tanpa perintah manual di server. Yang tetap harus disiapkan di luar workflow hanya dua hal yang mustahil diotomatiskan dari GitHub: SSH public key terdaftar di server, dan DNS domain menunjuk IP server.
 
 Dua workflow:
 
 | Berkas | Pemicu | Isi |
 |---|---|---|
-| `.github/workflows/ci.yml` | push ke `main` atau `deploy`, PR ke `main`, manual | Cek sintaks semua JS, unit test murni, dan E2E + recovery di MariaDB throwaway (service container runner) |
-| `.github/workflows/deploy.yml` | push ke cabang `deploy`, manual | Unit test, rsync ke VPS, `npm ci --omit=dev`, reload PM2, verifikasi HTTP 200, lalu provision vhost nginx + sertifikat HTTPS (idempotent) |
+| `.github/workflows/ci.yml` | push ke `main` atau `deploy`, PR ke `main`, manual | Cek sintaks semua JS, unit test murni, E2E + recovery di MariaDB throwaway milik runner |
+| `.github/workflows/deploy.yml` | push ke cabang `deploy`, manual | Unit test, lalu 9 langkah deploy di server (prasyarat, kode, `.env`, database, PM2, nginx + HTTPS) |
 
-Cabang `deploy` adalah tombol rilis: apa pun yang di-push ke sana langsung dideploy ke production. Kerja harian tetap di `main` (sesuai `AGENTS.md` repo), lalu `main` dimasukkan ke `deploy` saat siap rilis. E2E di CI aman karena berjalan di DB sementara milik runner; tidak pernah menyentuh DB produksi.
+Cabang `deploy` adalah tombol rilis: apa pun yang di-push ke sana langsung dideploy ke production. Kerja harian tetap di `main` (sesuai `AGENTS.md` repo), lalu `main` dimasukkan ke `deploy` saat siap rilis. E2E di CI tidak pernah menyentuh DB produksi karena berjalan di database sementara milik runner.
 
-### 15.1 Prasyarat sekali saja di server
+### 15.1 Prasyarat server: apa yang otomatis dan apa yang tidak
 
-1. Public key dari private key yang akan diisi ke secret `SSH_PRIVATE_KEY` harus ada di `/root/.ssh/authorized_keys` server. Tanpa itu runner GitHub ditolak.
-2. `rsync`, `pm2` (global), `node`, `npm`, dan `curl` tersedia di server. Workflow berhenti dengan pesan jelas kalau `rsync` atau `pm2` tidak ditemukan.
-3. Folder aplikasi sudah berisi `.env` hasil setup bagian 2-7. Workflow TIDAK menimpa `.env` kecuali input `sync_env` diminta saat menjalankan manual.
+Hanya dua hal di bawah ini yang **tidak** bisa dikerjakan workflow:
 
-Dari laptop, cek public key yang cocok sebelum mengisi secret:
+| Prasyarat | Kenapa manual | Cara |
+|---|---|---|
+| Public key SSH | Runner tidak punya akses awal ke server | Tempel public key deploy ke `/root/.ssh/authorized_keys` server |
+| DNS domain | Dikelola di registrar/DNS provider | Arahkan `DOMAIN` ke IP server (A record) |
+
+Semua ini **otomatis** dipasang dan dijalankan workflow pada deploy pertama (dan aman diulang):
+
+| Komponen | Ditangani oleh | Catatan |
+|---|---|---|
+| Node.js `NODE_VERSION` + npm | `provision-server.sh` | Tarball resmi ke `/usr/local`, bukan apt (apt/NodeSource pernah macet di box ini) |
+| PM2 global | `provision-server.sh` | Dipakai `ecosystem.config.js`, tidak ikut `npm ci --omit=dev` |
+| rsync | `provision-server.sh` | Transport kode dari runner ke server |
+| Klien `mysql` | `provision-server.sh` | Dipakai pembuatan database |
+| MySQL/MariaDB server | `provision-server.sh` | Dipasang **hanya bila belum ada**; instalasi yang sudah dipakai service lain tidak disentuh |
+| nginx | `provision-https.sh` | Dipasang bila belum ada |
+| certbot + timer renewal | `provision-https.sh` | Dipasang bila belum ada, timer diaktifkan |
+| Folder aplikasi | Langkah "Pastikan folder aplikasi ada" | `mkdir -p` |
+| `.env` | Langkah "Pastikan .env ada" | Ditulis dari secrets bila belum ada |
+| Database + user + grant | `ensure-database.sh` | Idempotent, password disamakan dengan `.env` |
+| Tabel + seed admin | `initDB()` saat aplikasi start | Skema tidak ditulis manual |
+| Proses PM2 + `pm2 save` + autostart | `deploy-remote.sh` | 1 instance fork, sesuai batasan SSE |
+| Vhost nginx + sertifikat HTTPS | `provision-https.sh` | Idempotent, tidak menimpa vhost lain |
+
+Batas yang perlu diketahui:
+
+- Server harus Debian/Ubuntu dengan `apt`, systemd, dan akses root SSH.
+- MySQL/MariaDB dianggap "sudah ada" bila ada unit `mysql.service`/`mariadb.service` atau biner `mysqld`/`mariadbd`. Yang sudah ada tidak di-upgrade dan tidak di-purge.
+- Root MySQL diasumsikan bisa login lewat socket tanpa password (default Debian/Ubuntu). Bila tidak, isi secret `MYSQL_ROOT_PASSWORD`.
+- Data antrian lama tidak dimigrasikan otomatis.
+
+Contoh menyiapkan SSH deploy key dari laptop:
 
 ```bash
-ssh-keygen -y -f ~/.ssh/id_ed25519      # public key dari private key lokal
-ssh root@103.123.62.39 "cat ~/.ssh/authorized_keys"
+# dari laptop: buat key khusus deploy (sekali)
+ssh-keygen -t ed25519 -f ~/.ssh/antrian_deploy -C "antrian-deploy" -N ""
+
+# daftarkan public key di server
+type %USERPROFILE%\.ssh\antrian_deploy.pub | ssh root@103.123.62.39 "mkdir -p ~/.ssh && cat >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys"
+
+# cek public key yang cocok dengan private key
+ssh-keygen -y -f ~/.ssh/antrian_deploy
 ```
 
-### 15.2 Secrets dan variables yang dipakai workflow
+### 15.2 Secrets wajib dan opsional
 
-Isi di Settings > Secrets and variables > Actions. Semua punya nilai cadangan di workflow, jadi yang benar-benar wajib hanyalah tiga secret SSH pertama (validasi step pertama akan gagal cepat kalau kosong).
+Isi di Settings > Secrets and variables > Actions. Hanya baris bertanda **wajib** yang diperiksa workflow; step "Validasi secrets wajib" gagal cepat dengan pesan nama secret yang kosong.
 
 Secrets:
 
-| Nama | Nilai production | Dipakai untuk |
-|---|---|---|
-| `SSH_HOST` | `103.123.62.39` | alamat VPS |
-| `SSH_USER` | `root` | user SSH |
-| `SSH_PRIVATE_KEY` | isi `~/.ssh/id_ed25519` | kunci SSH deploy |
-| `SSH_PORT` | `22` (opsional) | port SSH, default 22 |
-| `DB_HOST` | `localhost` | hanya untuk `sync_env` |
-| `DB_PORT` | `3306` | hanya untuk `sync_env` |
-| `DB_USER` | `monf3757_antrian_photobox` | hanya untuk `sync_env` |
-| `DB_PASS` | password MariaDB server | hanya untuk `sync_env` |
-| `DB_NAME` | `monf3757_antrian_photobox` | hanya untuk `sync_env` |
+| Nama | Wajib | Nilai production | Dipakai untuk |
+|---|---|---|---|
+| `SSH_HOST` | ya | `103.123.62.39` | alamat server |
+| `SSH_USER` | ya | `root` | user SSH |
+| `SSH_PRIVATE_KEY` | ya | isi `~/.ssh/antrian_deploy` (seluruh isi, termasuk baris BEGIN/END) | autentikasi deploy |
+| `DB_USER` | ya | `monf3757_antrian_photobox` | ditulis ke `.env`, juga dibuat di MySQL |
+| `DB_PASS` | ya | password kuat pilihanmu | ditulis ke `.env` (dikutip ganda) dan dipakai `ALTER USER` |
+| `DB_NAME` | ya | `monf3757_antrian_photobox` | ditulis ke `.env`, database dibuat bila belum ada |
+| `SSH_PORT` | tidak | `22` | port SSH, default 22 |
+| `DB_HOST` | tidak | `localhost` | default `localhost` |
+| `DB_PORT` | tidak | `3306` | default `3306` |
+| `MYSQL_ROOT_PASSWORD` | tidak | kosong | hanya bila root MySQL memakai password, bukan socket auth |
 
 Variables:
 
-| Nama | Nilai production | Dipakai untuk |
-|---|---|---|
-| `APP_DIR` | `/var/www/monobox/antrian-photobox` | folder aplikasi di server |
-| `APP_NAME` | `antrian-photobox` | nama proses PM2 |
-| `APP_PORT` | `3000` | port aplikasi, harus sama dengan `ecosystem.config.js` dan nginx |
-| `DOMAIN` | `antrian.photobox.monoframe.id` | domain publik, dipakai vhost nginx dan certbot |
-| `SSL_EMAIL` | `rosuliman874@gmail.com` | email pendaftaran Let's Encrypt |
-| `NODE_VERSION` | `20` | versi Node di runner, samakan dengan server |
+| Nama | Wajib | Nilai production | Dipakai untuk |
+|---|---|---|---|
+| `APP_DIR` | tidak | `/var/www/monobox/antrian-photobox` | folder aplikasi, default nilai ini |
+| `APP_NAME` | tidak | `antrian-photobox` | nama proses PM2, default nilai ini |
+| `APP_PORT` | tidak | `3000` | port aplikasi; harus sama dengan `ecosystem.config.js` dan proxy nginx |
+| `DOMAIN` | tidak | `antrian.photobox.monoframe.id` | vhost nginx dan sertifikat certbot |
+| `SSL_EMAIL` | tidak | `rosuliman874@gmail.com` | email pendaftaran Let's Encrypt |
+| `NODE_VERSION` | tidak | `20` | versi Node di server (minimum yang diterima 18) |
+
+Catatan penting:
+
+- `DB_PASS` dikutip ganda saat ditulis ke `.env`. Password yang mengandung karakter `"` tidak didukung.
+- `DB_HOST` sebaiknya `localhost` karena MySQL ada di server yang sama; jangan arahkan ke IP publik (port 3306 tidak dibuka).
+- `APP_PORT` di `.env` kalah dari `ecosystem.config.js` (bagian 3). Untuk mengganti port, ubah variable ini **dan** `ecosystem.config.js`.
+- Ganti password admin setelah deploy pertama (gotcha 2), karena seed bawaan memakai `admin`.
 
 ### 15.3 Cara mengisi secrets dan variables
 
-Opsi A, script (butuh Python plus PyNaCl, dan token dengan izin Actions secrets/variables serta Administration):
+Opsi A, script (butuh Python 3.8+ plus PyNaCl, dan token dengan izin Actions secrets/variables serta Administration):
 
 ```bash
-GITHUB_TOKEN=github_pat_xxx python .github/scripts/setup-actions-env.py
+# PowerShell
+$env:GITHUB_TOKEN = "github_pat_xxx"
+python .github/scripts/setup-actions-env.py --ssh-key "$env:USERPROFILE\.ssh\antrian_deploy"
+
+# CMD
+set GITHUB_TOKEN=github_pat_xxx
+python .github/scripts/setup-actions-env.py --ssh-key %USERPROFILE%\.ssh\antrian_deploy
 ```
 
-Script membaca `~/.ssh/id_ed25519` dan `.env.production` lokal sebagai nilai awal, lalu mengisi variables, secrets, dan environment `production` lewat REST API. Jalankan `python .github/scripts/setup-actions-env.py --help` untuk opsi override.
+Script bersifat idempotent: membuat yang belum ada, memperbarui yang sudah ada. Tanpa `--ssh-key`, script memakai `~/.ssh/id_ed25519`; sudah pernah terjadi secret tertimpa key yang salah karena itu, jadi selalu sebutkan key deploy secara eksplisit bila berbeda. Nilai awal DB dibaca dari `.env.production`; `--db-pass` menimpanya. Lihat `--help` untuk semua opsi.
 
-Opsi B, manual di web: buka repo > Settings > Secrets and variables > Actions, buat tiap nama di tabel 15.2. Environment `production` dibuat otomatis saat workflow deploy pertama berjalan; tambahkan required reviewer di Settings > Environments kalau ingin deploy manual perlu approval.
+Opsi B, manual di web: repo > Settings > Secrets and variables > Actions, buat tiap nama di tabel 15.2. Environment `production` dibuat otomatis saat deploy pertama; tambahkan required reviewer di Settings > Environments bila ingin deploy butuh approval.
 
-### 15.4 Menjalankan dan memantau
+Izin token fine-grained yang dibutuhkan script: `Secrets` Read and write, `Variables` Read and write, `Administration` Read and write, `Metadata` Read-only. Token classic: scope `repo`.
 
-- Otomatis: `git checkout deploy && git merge main && git push origin deploy` (atau push apa pun ke `deploy`).
-- Manual: tab Actions > Deploy Production > Run workflow. Input `ref` diisi commit/tag lama untuk men-deploy ulang versi tertentu, `sync_env` dicentang kalau `.env` di server mau ditulis ulang dari secrets DB.
-- Log: tab Actions, atau ringkasannya di halaman run (commit, server, port, domain).
+### 15.4 Urutan langkah deploy
 
-### 15.5 Rollback
+`deploy.yml` menjalankan, berurutan:
 
-Dispatch manual `Deploy Production` dengan `ref` = commit atau tag yang terakhir sehat. Kode lama dikirim ulang lewat rsync dan PM2 di-reload; `.env` tidak berubah. Belum ada tag rilis di repo ini, jadi catat commit yang sedang production sebelum men-deploy.
+1. **Unit test sebelum deploy** (job terpisah, tanpa akses server).
+2. **Validasi secrets wajib** - berhenti bila `SSH_HOST`/`SSH_USER`/`SSH_PRIVATE_KEY` kosong.
+3. **Siapkan SSH** - tulis private key ke runner, `ssh-keyscan` host.
+4. **Pastikan folder aplikasi ada** (`mkdir -p $APP_DIR`).
+5. **Pasang prasyarat server** - Node tarball, npm, PM2, rsync, klien mysql, MySQL/MariaDB bila belum ada, nginx, certbot.
+6. **Cek prasyarat** - `rsync pm2 npm curl nginx certbot` harus ada di PATH.
+7. **Kirim kode (rsync)** - `--delete`, mengecualikan `.env*`, `node_modules/`, `.git/`, `logs/`, `*.log`.
+8. **Pastikan `.env` ada** - ditulis dari secrets bila belum ada atau `sync_env` diminta; versi lama dicadang `.env.bak-<timestamp>`.
+9. **Pastikan database dan user siap** - `ensure-database.sh` dari nilai `.env`.
+10. **Pasang dependency, reload PM2, verifikasi sehat** - `npm ci --omit=dev`, `pm2 startOrReload`, tunggu HTTP 200 di `127.0.0.1:$APP_PORT`.
+11. **Provision nginx + HTTPS** - vhost, sertifikat, timer renewal, lalu cek `https://$DOMAIN`.
+12. **Ringkasan** - commit, server, port, domain, status.
 
-### 15.6 Batas yang disengaja
+### 15.5 Menjalankan dan memantau
+
+- Otomatis: `git checkout deploy && git merge main && git push origin deploy`.
+- Manual: tab Actions > Deploy Production > Run workflow.
+  - `ref` diisi commit/tag lama untuk men-deploy ulang versi tertentu.
+  - `sync_env` dicentang untuk menimpa `.env` yang sudah ada dari secrets (tidak perlu lagi untuk server baru; hanya untuk memutar kredensial).
+- Log: tab Actions, plus ringkasan di halaman run.
+
+### 15.6 Rollback
+
+Dispatch manual `Deploy Production` dengan `ref` = commit atau tag yang terakhir sehat. Kode lama dikirim ulang lewat rsync dan PM2 di-reload; `.env` dan database tidak diubah. Repo ini belum punya tag rilis, jadi catat commit yang sedang production sebelum deploy.
+
+### 15.7 Batas yang disengaja
 
 - Workflow tidak menjalankan `npm test` atau `npm run test:e2e` di server production (gotcha 13: keduanya me-reset antrian).
-- Workflow tidak menyentuh firewall, database, atau skema DB. Itu tetap manual sesuai bagian 5 dan 9.
-- `provision-https.sh` hanya menulis vhost milik `DOMAIN` itu sendiri. Bila ada vhost lain dengan `server_name` sama, skrip berhenti dengan daftar berkasnya dan tidak menimpa apa pun.
-- `sync_env` menimpa `.env` (versi lama dicadang sebagai `.env.bak-<timestamp>`). Nilai di-quote ganda; password yang mengandung karakter `"` tidak didukung.
-- rsync memakai `--delete` kecuali untuk `.env*`, `node_modules/`, `.git/`, `logs/`, dan `*.log`, jadi berkas lain di folder aplikasi yang tidak ada di repo akan dihapus.
+- Firewall (ufw) tidak diubah otomatis. Port `APP_PORT` masih bisa diakses langsung dari internet sampai aturan `ufw deny 3000/tcp` dipasang (bagian 9).
+- Skema tabel tidak ditulis manual; `initDB()` milik aplikasi yang membuatnya saat start.
+- Data antrian lama tidak dimigrasikan. Untuk server pindahan, dump-restore manual dilakukan sebelum deploy pertama (bagian 5).
+- `provision-https.sh` hanya menulis vhost milik `DOMAIN` itu sendiri. Bila ada vhost lain dengan `server_name` sama, skrip berhenti dan menampilkan daftar berkasnya tanpa menimpa apa pun.
+- rsync memakai `--delete`; berkas lain di folder aplikasi yang tidak ada di repo akan dihapus (kecuali yang dikecualikan).
 
-### 15.7 Provision nginx dan HTTPS
+### 15.8 Provision nginx dan HTTPS
 
-Langkah "Provision nginx + HTTPS Let's Encrypt (idempotent)" menjalankan `.github/scripts/provision-https.sh` di server setelah aplikasi sehat. Perilakunya:
+`provision-https.sh` berjalan setelah aplikasi sehat dan memeriksa kelengkapan prasyarat apa pun:
 
-- Menulis `/etc/nginx/sites-available/$DOMAIN` (proxy ke `127.0.0.1:$APP_PORT`, `proxy_buffering off`, `proxy_read_timeout 600s` untuk SSE) hanya bila belum ada, lalu symlink ke `sites-enabled` dan reload.
-- Menerbitkan sertifikat Let's Encrypt dengan redirect 80 ke 443 hanya bila `/etc/letsencrypt/live/$DOMAIN` belum ada.
-- Mengaktifkan `certbot.timer` untuk perpanjangan otomatis.
-- Berhenti dengan exit 1 bila ada vhost lain yang sudah memakai `server_name` sama, atau bila `https://$DOMAIN` tidak membalas 200/301/302.
+- Menulis `/etc/nginx/sites-available/$DOMAIN` (proxy ke `127.0.0.1:$APP_PORT`, `proxy_buffering off`, `proxy_read_timeout 600s` dan `proxy_send_timeout 600s` untuk SSE, `proxy_set_header Connection ''`) hanya bila belum ada.
+- Membuat symlink di `sites-enabled` bila belum ada, `nginx -t`, lalu reload.
+- Menerbitkan sertifikat Let's Encrypt dengan redirect 80 ke 443 bila sertifikat belum ada **atau** vhost baru belum punya blok `listen 443`.
+- Mengaktifkan `certbot.timer`.
+- Gagal dengan exit 1 bila ada vhost lain memakai `server_name` sama, atau bila `https://$DOMAIN` tidak membalas 200/301/302.
 
-Kondisi 2026-12-17: DNS `antrian.photobox.monoframe.id` sudah menunjuk `103.123.62.39`, tetapi port 443 box itu menyajikan sertifikat `result.monodev.id`/`dash.monodev.id` dan port 80 membalas 404 default nginx. Artinya vhost domain ini belum pernah dibuat; langkah provision di atas yang akan membuatnya pada deploy pertama.
+Diagnosis yang terbukti pada 2026-12-17: sebelum vhost ini ada, `https://antrian.photobox.monoframe.id` menampilkan aplikasi lain (`fronted_v4`) dan sertifikat `result.monodev.id`, karena nginx memakai blok `listen 443` pertama (`dash.monodev.id`) sebagai default untuk SNI yang tidak dikenal. Gejala "domain menampilkan web lain" hampir selalu berarti vhost domain itu belum ada, bukan DNS salah. Cek dengan:
+
+```bash
+grep -rl "antrian.photobox.monoframe.id" /etc/nginx/sites-enabled /etc/nginx/conf.d
+nslookup antrian.photobox.monoframe.id 8.8.8.8
+```
+
 
 ---
 
-*Dokumen deploy Antrian Photobox. Skrip: `deploy.sh` di root repo, workflow GitHub Actions di `.github/workflows/`.*
+*Dokumen deploy Antrian Photobox. Skrip: `deploy.sh` di root repo, workflow GitHub Actions di `.github/workflows/` beserta helper di `.github/scripts/`.*
+
+## Berkas script GitHub Actions
+
+| Berkas | Dijalankan di | Tugas |
+|---|---|---|
+| `.github/workflows/ci.yml` | GitHub runner | Sintaks JS, unit test, E2E di MariaDB throwaway |
+| `.github/workflows/deploy.yml` | GitHub runner | Orkestrasi deploy: SSH, rsync, panggil skrip di server |
+| `.github/scripts/provision-server.sh` | server | Node tarball, npm, PM2, rsync, klien mysql, MySQL/MariaDB (bila belum ada), nginx, certbot |
+| `.github/scripts/ensure-database.sh` | server | Baca `.env`, buat database/user/grant, samakan password, uji login |
+| `.github/scripts/deploy-remote.sh` | server | `npm ci --omit=dev`, `pm2 startOrReload`, health check HTTP 200 |
+| `.github/scripts/provision-https.sh` | server | Vhost nginx (SSE-ready), sertifikat Let's Encrypt, timer renewal |
+| `.github/scripts/setup-actions-env.py` | laptop | Isi secrets, variables, environment lewat REST API |
+
+Semua skrip server bersifat idempotent dan aman dijalankan berulang. Tidak ada yang menghapus database, mem-purge paket, atau menimpa vhost milik domain lain.

@@ -75,16 +75,19 @@ jobs:
       - name: Validasi secrets wajib
         env:
           SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          DB_NAME: ${{ secrets.DB_NAME }}
         run: |
           missing=0
-          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY; do
+          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY DB_USER DB_PASS DB_NAME; do
             if [ -z "${!name}" ]; then
               echo "::error::Secret $name belum diisi (Settings > Secrets and variables > Actions)"
               missing=1
             fi
           done
           if [ "$missing" -ne 0 ]; then exit 1; fi
-          echo "Secrets wajib lengkap"
+          echo "Secrets wajib lengkap: SSH_HOST, SSH_USER, SSH_PRIVATE_KEY, DB_USER, DB_PASS, DB_NAME"
 
       - name: Siapkan SSH
         env:
