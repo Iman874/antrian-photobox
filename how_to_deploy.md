@@ -1,9 +1,9 @@
 # How To Deploy — Antrian Photobox (Node.js + Express + MySQL/MariaDB)
 
-Panduan deploy production ke VPS Linux: sekali jalan lewat `deploy.sh`, atau manual langkah per langkah. Dokumen ini juga memuat gotcha yang terbukti dari isi repo ini supaya tidak terulang.
+Panduan deploy production ke VPS Linux: sekali jalan lewat `deploy.sh`, manual langkah per langkah, atau otomatis lewat GitHub Actions (bagian 15). Dokumen ini juga memuat gotcha yang terbukti dari isi repo ini supaya tidak terulang.
 
 Domain produksi: `antrian.photobox.monoframe.id`
-Dokumen: diperbarui 2026-11-08. Perintah di blok `bash` dijalankan sebagai `root` DI SERVER, kecuali ditulis "dari laptop".
+Dokumen: diperbarui 2026-11-08, bagian GitHub Actions ditambahkan 2026-12-17. Perintah di blok `bash` dijalankan sebagai `root` DI SERVER, kecuali ditulis "dari laptop".
 
 ---
 
@@ -532,4 +532,89 @@ curl -s "http://127.0.0.1:3000/api/stats/Studio%20Utama"; echo
 
 ---
 
-*Dokumen deploy Antrian Photobox. Skrip: `deploy.sh` di root repo.*
+## 15. Deploy lewat GitHub Actions
+
+Bagian ini menjelaskan pipeline otomatis di `.github/workflows/`. Targetnya sama dengan bagian 2: VPS `103.123.62.39`, folder `/var/www/monobox/antrian-photobox`, PM2 fork 1 proses, port 3000.
+
+Dua workflow:
+
+| Berkas | Pemicu | Isi |
+|---|---|---|
+| `.github/workflows/ci.yml` | push ke `main` atau `deploy`, PR ke `main`, manual | Cek sintaks semua JS, unit test murni, dan E2E + recovery di MariaDB throwaway (service container runner) |
+| `.github/workflows/deploy.yml` | push ke cabang `deploy`, manual | Unit test, lalu rsync ke VPS, `npm ci --omit=dev`, reload PM2, verifikasi HTTP 200 di `127.0.0.1:3000` |
+
+Cabang `deploy` adalah tombol rilis: apa pun yang di-push ke sana langsung dideploy ke production. Kerja harian tetap di `main` (sesuai `AGENTS.md` repo), lalu `main` dimasukkan ke `deploy` saat siap rilis. E2E di CI aman karena berjalan di DB sementara milik runner; tidak pernah menyentuh DB produksi.
+
+### 15.1 Prasyarat sekali saja di server
+
+1. Public key dari private key yang akan diisi ke secret `SSH_PRIVATE_KEY` harus ada di `/root/.ssh/authorized_keys` server. Tanpa itu runner GitHub ditolak.
+2. `rsync`, `pm2` (global), `node`, `npm`, dan `curl` tersedia di server. Workflow berhenti dengan pesan jelas kalau `rsync` atau `pm2` tidak ditemukan.
+3. Folder aplikasi sudah berisi `.env` hasil setup bagian 2-7. Workflow TIDAK menimpa `.env` kecuali input `sync_env` diminta saat menjalankan manual.
+
+Dari laptop, cek public key yang cocok sebelum mengisi secret:
+
+```bash
+ssh-keygen -y -f ~/.ssh/id_ed25519      # public key dari private key lokal
+ssh root@103.123.62.39 "cat ~/.ssh/authorized_keys"
+```
+
+### 15.2 Secrets dan variables yang dipakai workflow
+
+Isi di Settings > Secrets and variables > Actions. Semua punya nilai cadangan di workflow, jadi yang benar-benar wajib hanyalah tiga secret SSH pertama (validasi step pertama akan gagal cepat kalau kosong).
+
+Secrets:
+
+| Nama | Nilai production | Dipakai untuk |
+|---|---|---|
+| `SSH_HOST` | `103.123.62.39` | alamat VPS |
+| `SSH_USER` | `root` | user SSH |
+| `SSH_PRIVATE_KEY` | isi `~/.ssh/id_ed25519` | kunci SSH deploy |
+| `SSH_PORT` | `22` (opsional) | port SSH, default 22 |
+| `DB_HOST` | `localhost` | hanya untuk `sync_env` |
+| `DB_PORT` | `3306` | hanya untuk `sync_env` |
+| `DB_USER` | `monf3757_antrian_photobox` | hanya untuk `sync_env` |
+| `DB_PASS` | password MariaDB server | hanya untuk `sync_env` |
+| `DB_NAME` | `monf3757_antrian_photobox` | hanya untuk `sync_env` |
+
+Variables:
+
+| Nama | Nilai production | Dipakai untuk |
+|---|---|---|
+| `APP_DIR` | `/var/www/monobox/antrian-photobox` | folder aplikasi di server |
+| `APP_NAME` | `antrian-photobox` | nama proses PM2 |
+| `APP_PORT` | `3000` | port aplikasi, harus sama dengan `ecosystem.config.js` dan nginx |
+| `DOMAIN` | `antrian.photobox.monoframe.id` | tampilan ringkasan |
+| `NODE_VERSION` | `20` | versi Node di runner, samakan dengan server |
+
+### 15.3 Cara mengisi secrets dan variables
+
+Opsi A, script (butuh Python plus PyNaCl, dan token dengan izin Actions secrets/variables serta Administration):
+
+```bash
+GITHUB_TOKEN=github_pat_xxx python .github/scripts/setup-actions-env.py
+```
+
+Script membaca `~/.ssh/id_ed25519` dan `.env.production` lokal sebagai nilai awal, lalu mengisi variables, secrets, dan environment `production` lewat REST API. Jalankan `python .github/scripts/setup-actions-env.py --help` untuk opsi override.
+
+Opsi B, manual di web: buka repo > Settings > Secrets and variables > Actions, buat tiap nama di tabel 15.2. Environment `production` dibuat otomatis saat workflow deploy pertama berjalan; tambahkan required reviewer di Settings > Environments kalau ingin deploy manual perlu approval.
+
+### 15.4 Menjalankan dan memantau
+
+- Otomatis: `git checkout deploy && git merge main && git push origin deploy` (atau push apa pun ke `deploy`).
+- Manual: tab Actions > Deploy Production > Run workflow. Input `ref` diisi commit/tag lama untuk men-deploy ulang versi tertentu, `sync_env` dicentang kalau `.env` di server mau ditulis ulang dari secrets DB.
+- Log: tab Actions, atau ringkasannya di halaman run (commit, server, port, domain).
+
+### 15.5 Rollback
+
+Dispatch manual `Deploy Production` dengan `ref` = commit atau tag yang terakhir sehat. Kode lama dikirim ulang lewat rsync dan PM2 di-reload; `.env` tidak berubah. Belum ada tag rilis di repo ini, jadi catat commit yang sedang production sebelum men-deploy.
+
+### 15.6 Batas yang disengaja
+
+- Workflow tidak menjalankan `npm test` atau `npm run test:e2e` di server production (gotcha 13: keduanya me-reset antrian).
+- Workflow tidak menyentuh nginx, sertifikat SSL, firewall, maupun skema DB. Itu tetap manual sesuai bagian 5, 8, dan 9.
+- `sync_env` menimpa `.env` (versi lama dicadang sebagai `.env.bak-<timestamp>`). Nilai di-quote ganda; password yang mengandung karakter `"` tidak didukung.
+- rsync memakai `--delete` kecuali untuk `.env*`, `node_modules/`, `.git/`, `logs/`, dan `*.log`, jadi berkas lain di folder aplikasi yang tidak ada di repo akan dihapus.
+
+---
+
+*Dokumen deploy Antrian Photobox. Skrip: `deploy.sh` di root repo, workflow GitHub Actions di `.github/workflows/`.*

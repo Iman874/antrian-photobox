@@ -1,0 +1,111 @@
+# CI Antrian Photobox: cek sintaks, unit test murni, dan E2E di MySQL throwaway.
+# Semua berjalan di runner GitHub yang ephemeral; tidak pernah menyentuh
+# database produksi. Dokumentasi: how_to_deploy.md bagian "Deploy lewat GitHub Actions".
+name: CI
+
+on:
+  push:
+    branches: [main, deploy]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  NODE_VERSION: ${{ vars.NODE_VERSION || '20' }}
+
+jobs:
+  sintaks-dan-unit:
+    name: Cek sintaks + unit test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pasang Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Pasang dependency
+        run: npm ci
+
+      - name: Cek sintaks semua berkas JavaScript
+        run: find . -path ./node_modules -prune -o -name '*.js' -print0 | xargs -0 -n1 -P4 node --check
+
+      - name: Unit test (mock pool, tanpa DB)
+        run: npm run test:unit
+
+  e2e:
+    name: E2E di MySQL throwaway
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      mysql:
+        image: mariadb:11
+        env:
+          MARIADB_ROOT_PASSWORD: root
+          MARIADB_DATABASE: antrian_photobox_ci
+          MARIADB_USER: antrian
+          MARIADB_PASSWORD: antrian
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mariadb-admin ping -h 127.0.0.1 -uroot -proot"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=30
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: antrian
+      DB_PASS: antrian
+      DB_NAME: antrian_photobox_ci
+      PORT: 3000
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Pasang Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Pasang dependency
+        run: npm ci
+
+      - name: Jalankan server di background
+        run: |
+          node server.js > server.log 2>&1 &
+          echo $! > server.pid
+          for i in $(seq 1 30); do
+            if curl -sf "http://localhost:3000/api/stats/Studio%20Utama" > /dev/null; then
+              echo "Server hidup"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Server tidak hidup dalam 30 detik"
+          cat server.log
+          exit 1
+
+      - name: E2E + recovery (DB throwaway, aman di-reset)
+        run: |
+          npm run test:e2e
+          npm test
+
+      - name: Matikan server dan tampilkan log
+        if: always()
+        run: |
+          if [ -f server.pid ]; then kill "$(cat server.pid)" 2>/dev/null || true; fi
+          cat server.log || true

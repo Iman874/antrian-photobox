@@ -1,0 +1,152 @@
+# Deploy production Antrian Photobox lewat GitHub Actions.
+# Dipicu push ke cabang `deploy` atau manual (workflow_dispatch).
+# Dokumentasi lengkap: how_to_deploy.md bagian "Deploy lewat GitHub Actions".
+name: Deploy Production
+
+on:
+  push:
+    branches: [deploy]
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Commit/tag/cabang sumber deploy (kosong = commit terbaru di cabang yang dipilih)'
+        required: false
+        default: ''
+      sync_env:
+        description: 'Tulis ulang .env di server dari secrets DB_* (default: tidak)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  APP_DIR: ${{ vars.APP_DIR || '/var/www/monobox/antrian-photobox' }}
+  APP_NAME: ${{ vars.APP_NAME || 'antrian-photobox' }}
+  APP_PORT: ${{ vars.APP_PORT || '3000' }}
+  DOMAIN: ${{ vars.DOMAIN || 'antrian.photobox.monoframe.id' }}
+  NODE_VERSION: ${{ vars.NODE_VERSION || '20' }}
+
+jobs:
+  quality-gate:
+    name: Unit test sebelum deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Pasang Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Pasang dependency
+        run: npm ci
+
+      - name: Unit test (mock pool, tanpa DB)
+        run: npm run test:unit
+
+  deploy:
+    name: Deploy ke VPS
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    env:
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Validasi secrets wajib
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          missing=0
+          for name in SSH_HOST SSH_USER SSH_PRIVATE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Secret $name belum diisi (Settings > Secrets and variables > Actions)"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then exit 1; fi
+          echo "Secrets wajib lengkap"
+
+      - name: Siapkan SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts
+
+      - name: Pastikan folder aplikasi ada
+        run: ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "mkdir -p '$APP_DIR'"
+
+      - name: Cek prasyarat di server
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "command -v rsync >/dev/null || { echo 'rsync belum terpasang di server (apt install rsync)'; exit 1; }; command -v pm2 >/dev/null || { echo 'pm2 tidak ditemukan di PATH'; exit 1; }; command -v npm >/dev/null || { echo 'npm tidak ditemukan di PATH'; exit 1; }; echo 'Prasyarat server lengkap: rsync, pm2, npm'"
+
+      - name: Kirim kode ke server (rsync)
+        run: |
+          rsync -az --delete \
+            --exclude '.git/' \
+            --exclude 'node_modules/' \
+            --exclude '.env' \
+            --exclude '.env.*' \
+            --exclude 'logs/' \
+            --exclude '*.log' \
+            -e "ssh -i ~/.ssh/id_deploy -p $SSH_PORT" \
+            ./ "$SSH_USER@$SSH_HOST:$APP_DIR/"
+
+      - name: Tulis ulang .env dari secrets (opsional)
+        if: ${{ inputs.sync_env == true }}
+        env:
+          DB_HOST: ${{ secrets.DB_HOST }}
+          DB_PORT: ${{ secrets.DB_PORT || '3306' }}
+          DB_USER: ${{ secrets.DB_USER }}
+          DB_PASS: ${{ secrets.DB_PASS }}
+          DB_NAME: ${{ secrets.DB_NAME }}
+        run: |
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "cp -a '$APP_DIR/.env' '$APP_DIR/.env.bak-\$(date +%Y%m%d%H%M%S)' 2>/dev/null || true"
+          printf 'NODE_ENV=production\nDB_HOST=%s\nDB_PORT=%s\nDB_USER=%s\nDB_PASS="%s"\nDB_NAME=%s\nPORT=%s\n' \
+            "$DB_HOST" "$DB_PORT" "$DB_USER" "$DB_PASS" "$DB_NAME" "$APP_PORT" \
+            | ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+              "cat > '$APP_DIR/.env.new' && mv '$APP_DIR/.env.new' '$APP_DIR/.env' && chmod 600 '$APP_DIR/.env'"
+
+      - name: Pasang dependency, reload PM2, verifikasi sehat
+        run: |
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/deploy-remote.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-deploy-remote.sh"
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "APP_DIR='$APP_DIR' APP_NAME='$APP_NAME' APP_PORT='$APP_PORT' bash /tmp/antrian-deploy-remote.sh"
+
+      - name: Ringkasan
+        if: always()
+        env:
+          JOB_STATUS: ${{ job.status }}
+        run: |
+          {
+            echo "## Deploy Antrian Photobox"
+            echo ""
+            echo "- Status: $JOB_STATUS"
+            echo "- Commit: ${{ github.sha }}"
+            echo "- Server: $SSH_USER@$SSH_HOST:$APP_DIR"
+            echo "- Aplikasi: $APP_NAME di port $APP_PORT (https://$DOMAIN)"
+            echo "- Rollback: jalankan workflow ini manual dengan ref commit lama"
+          } >> "$GITHUB_STEP_SUMMARY"
