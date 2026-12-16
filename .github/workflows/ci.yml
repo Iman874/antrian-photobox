@@ -72,6 +72,9 @@ jobs:
       - name: Pasang MariaDB dari apt runner
         run: |
           sudo systemctl stop mysql 2>/dev/null || true
+          # apt update wajib: cache indeks runner bisa basi sehingga paket
+          # diarahkan ke versi yang sudah tidak ada di mirror (404 Not Found).
+          sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive apt-get update -qq
           sudo NEEDRESTART_SUSPEND=1 DEBIAN_FRONTEND=noninteractive \
             apt-get install -y -qq mariadb-server
           sudo systemctl start mariadb
