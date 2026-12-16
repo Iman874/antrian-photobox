@@ -121,21 +121,31 @@ jobs:
             -e "ssh -i ~/.ssh/id_deploy -p $SSH_PORT" \
             ./ "$SSH_USER@$SSH_HOST:$APP_DIR/"
 
-      - name: Tulis ulang .env dari secrets (opsional)
-        if: ${{ inputs.sync_env == true }}
+      - name: Pastikan .env ada (tulis dari secrets bila belum ada atau sync_env diminta)
         env:
           DB_HOST: ${{ secrets.DB_HOST }}
           DB_PORT: ${{ secrets.DB_PORT || '3306' }}
           DB_USER: ${{ secrets.DB_USER }}
           DB_PASS: ${{ secrets.DB_PASS }}
           DB_NAME: ${{ secrets.DB_NAME }}
+          SYNC_ENV: ${{ inputs.sync_env && 'true' || 'false' }}
         run: |
-          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "cp -a '$APP_DIR/.env' '$APP_DIR/.env.bak-\$(date +%Y%m%d%H%M%S)' 2>/dev/null || true"
-          printf 'NODE_ENV=production\nDB_HOST=%s\nDB_PORT=%s\nDB_USER=%s\nDB_PASS="%s"\nDB_NAME=%s\nPORT=%s\n' \
-            "$DB_HOST" "$DB_PORT" "$DB_USER" "$DB_PASS" "$DB_NAME" "$APP_PORT" \
-            | ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-              "cat > '$APP_DIR/.env.new' && mv '$APP_DIR/.env.new' '$APP_DIR/.env' && chmod 600 '$APP_DIR/.env'"
+          # Folder baru (setelah hapus manual / server baru) tidak punya .env karena
+          # rsync mengecualikannya. Tanpa .env aplikasi jatuh ke root tanpa password
+          # dan crash-loop, jadi berkas itu dibuat dari secrets saat tidak ada.
+          has_env=$(ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "test -f '$APP_DIR/.env' && echo yes || echo no")
+          if [ "$has_env" = "no" ] || [ "$SYNC_ENV" = "true" ]; then
+            echo "Menulis .env dari secrets (sebelumnya: $has_env, sync_env: $SYNC_ENV)"
+            ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+              "cp -a '$APP_DIR/.env' '$APP_DIR/.env.bak-\$(date +%Y%m%d%H%M%S)' 2>/dev/null || true"
+            printf 'NODE_ENV=production\nDB_HOST=%s\nDB_PORT=%s\nDB_USER=%s\nDB_PASS="%s"\nDB_NAME=%s\nPORT=%s\n' \
+              "$DB_HOST" "$DB_PORT" "$DB_USER" "$DB_PASS" "$DB_NAME" "$APP_PORT" \
+              | ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+                "cat > '$APP_DIR/.env.new' && mv '$APP_DIR/.env.new' '$APP_DIR/.env' && chmod 600 '$APP_DIR/.env'"
+          else
+            echo ".env sudah ada, dibiarkan (pakai sync_env=true untuk menimpa)"
+          fi
 
       - name: Pasang dependency, reload PM2, verifikasi sehat
         run: |
