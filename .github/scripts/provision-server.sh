@@ -78,6 +78,14 @@ if ! command -v rsync >/dev/null; then
     apt-get install "${APT_OPTS[@]}" rsync
 fi
 
+# Klien mysql dipakai langkah pembuatan database di workflow. Server DB sendiri
+# (MariaDB/MySQL) prasyarat mesin, bukan urusan deploy aplikasi ini.
+if ! command -v mysql >/dev/null; then
+    echo "[setup] memasang klien mysql"
+    apt-get update -qq
+    apt-get install "${APT_OPTS[@]}" default-mysql-client || apt-get install "${APT_OPTS[@]}" mysql-client
+fi
+
 echo "[setup] versi akhir:"
 printf '  node   %s\n' "$(node -v)"
 printf '  npm    %s\n' "$(npm -v)"

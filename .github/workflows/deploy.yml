@@ -147,6 +147,14 @@ jobs:
             echo ".env sudah ada, dibiarkan (pakai sync_env=true untuk menimpa)"
           fi
 
+      - name: Pastikan database dan user siap
+        env:
+          MYSQL_ROOT_PASSWORD: ${{ secrets.MYSQL_ROOT_PASSWORD }}
+        run: |
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/ensure-database.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-ensure-database.sh"
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "APP_DIR='$APP_DIR' MYSQL_ROOT_PASSWORD='$MYSQL_ROOT_PASSWORD' bash /tmp/antrian-ensure-database.sh"
+
       - name: Pasang dependency, reload PM2, verifikasi sehat
         run: |
           scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/deploy-remote.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-deploy-remote.sh"

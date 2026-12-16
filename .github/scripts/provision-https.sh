@@ -89,8 +89,10 @@ if [ "$changed" -eq 1 ]; then
     systemctl reload nginx
 fi
 
-if [ ! -f "$CERT" ]; then
-    echo "[https] menerbitkan sertifikat Let's Encrypt untuk $DOMAIN"
+if [ ! -f "$CERT" ] || ! grep -q 'listen 443' "$NGINX_SITE" 2>/dev/null; then
+    # Dua kondisi: belum ada sertifikat (terbitkan baru), atau sertifikat sudah ada
+    # tapi vhost baru dibuat ulang tanpa blok 443 (certbot memasangnya ke vhost).
+    echo "[https] memasang/menyegarkan sertifikat untuk $DOMAIN"
     certbot_args=(--nginx -d "$DOMAIN" --non-interactive --agree-tos --redirect)
     if [ -n "$SSL_EMAIL" ]; then
         certbot_args+=(-m "$SSL_EMAIL")
@@ -99,7 +101,7 @@ if [ ! -f "$CERT" ]; then
     fi
     certbot "${certbot_args[@]}"
 else
-    echo "[https] sertifikat sudah ada: $CERT"
+    echo "[https] sertifikat dan blok 443 sudah ada: $CERT"
 fi
 
 systemctl is-enabled --quiet certbot.timer 2>/dev/null \
