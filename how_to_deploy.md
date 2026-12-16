@@ -541,7 +541,7 @@ Dua workflow:
 | Berkas | Pemicu | Isi |
 |---|---|---|
 | `.github/workflows/ci.yml` | push ke `main` atau `deploy`, PR ke `main`, manual | Cek sintaks semua JS, unit test murni, dan E2E + recovery di MariaDB throwaway (service container runner) |
-| `.github/workflows/deploy.yml` | push ke cabang `deploy`, manual | Unit test, lalu rsync ke VPS, `npm ci --omit=dev`, reload PM2, verifikasi HTTP 200 di `127.0.0.1:3000` |
+| `.github/workflows/deploy.yml` | push ke cabang `deploy`, manual | Unit test, rsync ke VPS, `npm ci --omit=dev`, reload PM2, verifikasi HTTP 200, lalu provision vhost nginx + sertifikat HTTPS (idempotent) |
 
 Cabang `deploy` adalah tombol rilis: apa pun yang di-push ke sana langsung dideploy ke production. Kerja harian tetap di `main` (sesuai `AGENTS.md` repo), lalu `main` dimasukkan ke `deploy` saat siap rilis. E2E di CI aman karena berjalan di DB sementara milik runner; tidak pernah menyentuh DB produksi.
 
@@ -583,7 +583,8 @@ Variables:
 | `APP_DIR` | `/var/www/monobox/antrian-photobox` | folder aplikasi di server |
 | `APP_NAME` | `antrian-photobox` | nama proses PM2 |
 | `APP_PORT` | `3000` | port aplikasi, harus sama dengan `ecosystem.config.js` dan nginx |
-| `DOMAIN` | `antrian.photobox.monoframe.id` | tampilan ringkasan |
+| `DOMAIN` | `antrian.photobox.monoframe.id` | domain publik, dipakai vhost nginx dan certbot |
+| `SSL_EMAIL` | `rosuliman874@gmail.com` | email pendaftaran Let's Encrypt |
 | `NODE_VERSION` | `20` | versi Node di runner, samakan dengan server |
 
 ### 15.3 Cara mengisi secrets dan variables
@@ -611,9 +612,21 @@ Dispatch manual `Deploy Production` dengan `ref` = commit atau tag yang terakhir
 ### 15.6 Batas yang disengaja
 
 - Workflow tidak menjalankan `npm test` atau `npm run test:e2e` di server production (gotcha 13: keduanya me-reset antrian).
-- Workflow tidak menyentuh nginx, sertifikat SSL, firewall, maupun skema DB. Itu tetap manual sesuai bagian 5, 8, dan 9.
+- Workflow tidak menyentuh firewall, database, atau skema DB. Itu tetap manual sesuai bagian 5 dan 9.
+- `provision-https.sh` hanya menulis vhost milik `DOMAIN` itu sendiri. Bila ada vhost lain dengan `server_name` sama, skrip berhenti dengan daftar berkasnya dan tidak menimpa apa pun.
 - `sync_env` menimpa `.env` (versi lama dicadang sebagai `.env.bak-<timestamp>`). Nilai di-quote ganda; password yang mengandung karakter `"` tidak didukung.
 - rsync memakai `--delete` kecuali untuk `.env*`, `node_modules/`, `.git/`, `logs/`, dan `*.log`, jadi berkas lain di folder aplikasi yang tidak ada di repo akan dihapus.
+
+### 15.7 Provision nginx dan HTTPS
+
+Langkah "Provision nginx + HTTPS Let's Encrypt (idempotent)" menjalankan `.github/scripts/provision-https.sh` di server setelah aplikasi sehat. Perilakunya:
+
+- Menulis `/etc/nginx/sites-available/$DOMAIN` (proxy ke `127.0.0.1:$APP_PORT`, `proxy_buffering off`, `proxy_read_timeout 600s` untuk SSE) hanya bila belum ada, lalu symlink ke `sites-enabled` dan reload.
+- Menerbitkan sertifikat Let's Encrypt dengan redirect 80 ke 443 hanya bila `/etc/letsencrypt/live/$DOMAIN` belum ada.
+- Mengaktifkan `certbot.timer` untuk perpanjangan otomatis.
+- Berhenti dengan exit 1 bila ada vhost lain yang sudah memakai `server_name` sama, atau bila `https://$DOMAIN` tidak membalas 200/301/302.
+
+Kondisi 2026-12-17: DNS `antrian.photobox.monoframe.id` sudah menunjuk `103.123.62.39`, tetapi port 443 box itu menyajikan sertifikat `result.monodev.id`/`dash.monodev.id` dan port 80 membalas 404 default nginx. Artinya vhost domain ini belum pernah dibuat; langkah provision di atas yang akan membuatnya pada deploy pertama.
 
 ---
 

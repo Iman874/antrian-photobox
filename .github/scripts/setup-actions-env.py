@@ -35,6 +35,7 @@ VARIABLES = {
     "APP_NAME": "antrian-photobox",
     "APP_PORT": "3000",
     "DOMAIN": "antrian.photobox.monoframe.id",
+    "SSL_EMAIL": "rosuliman874@gmail.com",
     "NODE_VERSION": "20",
 }
 

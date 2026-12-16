@@ -29,6 +29,7 @@ env:
   APP_NAME: ${{ vars.APP_NAME || 'antrian-photobox' }}
   APP_PORT: ${{ vars.APP_PORT || '3000' }}
   DOMAIN: ${{ vars.DOMAIN || 'antrian.photobox.monoframe.id' }}
+  SSL_EMAIL: ${{ vars.SSL_EMAIL || 'rosuliman874@gmail.com' }}
   NODE_VERSION: ${{ vars.NODE_VERSION || '20' }}
 
 jobs:
@@ -100,7 +101,7 @@ jobs:
       - name: Cek prasyarat di server
         run: |
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "command -v rsync >/dev/null || { echo 'rsync belum terpasang di server (apt install rsync)'; exit 1; }; command -v pm2 >/dev/null || { echo 'pm2 tidak ditemukan di PATH'; exit 1; }; command -v npm >/dev/null || { echo 'npm tidak ditemukan di PATH'; exit 1; }; echo 'Prasyarat server lengkap: rsync, pm2, npm'"
+            "bash -lc 'for c in rsync pm2 npm curl; do command -v \$c >/dev/null || { echo \"\$c tidak ditemukan di PATH server\"; exit 1; }; done; echo \"Prasyarat server lengkap: rsync, pm2, npm, curl\"'"
 
       - name: Kirim kode ke server (rsync)
         run: |
@@ -134,7 +135,13 @@ jobs:
         run: |
           scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/deploy-remote.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-deploy-remote.sh"
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "APP_DIR='$APP_DIR' APP_NAME='$APP_NAME' APP_PORT='$APP_PORT' bash /tmp/antrian-deploy-remote.sh"
+            "APP_DIR='$APP_DIR' APP_NAME='$APP_NAME' APP_PORT='$APP_PORT' bash -lc 'bash /tmp/antrian-deploy-remote.sh'"
+
+      - name: Provision nginx + HTTPS Let's Encrypt (idempotent)
+        run: |
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/provision-https.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-provision-https.sh"
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "DOMAIN='$DOMAIN' APP_PORT='$APP_PORT' SSL_EMAIL='$SSL_EMAIL' bash -lc 'bash /tmp/antrian-provision-https.sh'"
 
       - name: Ringkasan
         if: always()

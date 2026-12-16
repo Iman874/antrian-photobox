@@ -15,8 +15,16 @@ APP_DIR="${APP_DIR:?APP_DIR wajib diisi}"
 APP_NAME="${APP_NAME:-antrian-photobox}"
 APP_PORT="${APP_PORT:-3000}"
 
-# Shell non-interaktif SSH sering tidak memuat PATH lengkap milik root.
-export PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
+# Shell non-interaktif SSH sering tidak memuat PATH lengkap milik root
+# (pm2 biasanya dipasang lewat nvm di ~/.nvm).
+export PATH="$PATH:/usr/local/bin:/usr/bin:/bin:$HOME/.nvm/current/bin"
+if ! command -v pm2 >/dev/null; then
+    for candidate in "$HOME"/.nvm/versions/node/*/bin; do
+        [ -x "$candidate/pm2" ] && export PATH="$candidate:$PATH"
+    done
+fi
+command -v pm2 >/dev/null || { echo "[deploy] GAGAL: pm2 tidak ditemukan di PATH" >&2; exit 1; }
+command -v npm >/dev/null || { echo "[deploy] GAGAL: npm tidak ditemukan di PATH" >&2; exit 1; }
 
 cd "$APP_DIR"
 
