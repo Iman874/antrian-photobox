@@ -87,10 +87,15 @@ def read_env_file(path):
 
 
 def set_variables(repo, token):
-    """Buat/perbarui semua repository variables."""
+    """Buat/perbarui semua repository variables (POST bila baru, PATCH bila sudah ada)."""
+    listing = request("GET", f"/repos/{repo}/actions/variables", token) or {}
+    existing = {item["name"] for item in listing.get("variables", [])}
     for name, value in VARIABLES.items():
-        request("PUT", f"/repos/{repo}/actions/variables/{name}", token,
-                {"name": name, "value": value})
+        payload = {"name": name, "value": value}
+        if name in existing:
+            request("PATCH", f"/repos/{repo}/actions/variables/{name}", token, payload)
+        else:
+            request("POST", f"/repos/{repo}/actions/variables", token, payload)
         print(f"  variable {name} = {value}")
 
 
