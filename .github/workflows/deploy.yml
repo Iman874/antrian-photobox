@@ -98,10 +98,16 @@ jobs:
       - name: Pastikan folder aplikasi ada
         run: ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" "mkdir -p '$APP_DIR'"
 
+      - name: Pasang prasyarat server bila belum ada (Node, PM2, rsync, nginx, certbot)
+        run: |
+          scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/provision-server.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-provision-server.sh"
+          ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "NODE_MAJOR='$NODE_VERSION' bash /tmp/antrian-provision-server.sh"
+
       - name: Cek prasyarat di server
         run: |
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "bash -lc 'for c in rsync pm2 npm curl; do command -v \$c >/dev/null || { echo \"\$c tidak ditemukan di PATH server\"; exit 1; }; done; echo \"Prasyarat server lengkap: rsync, pm2, npm, curl\"'"
+            "for c in rsync pm2 npm curl nginx certbot; do command -v \$c >/dev/null || { echo \"\$c tidak ditemukan di PATH server\"; exit 1; }; done; echo 'Prasyarat server lengkap: rsync, pm2, npm, curl, nginx, certbot'"
 
       - name: Kirim kode ke server (rsync)
         run: |
@@ -135,13 +141,13 @@ jobs:
         run: |
           scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/deploy-remote.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-deploy-remote.sh"
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "APP_DIR='$APP_DIR' APP_NAME='$APP_NAME' APP_PORT='$APP_PORT' bash -lc 'bash /tmp/antrian-deploy-remote.sh'"
+            "APP_DIR='$APP_DIR' APP_NAME='$APP_NAME' APP_PORT='$APP_PORT' bash /tmp/antrian-deploy-remote.sh"
 
       - name: Provision nginx + HTTPS Let's Encrypt (idempotent)
         run: |
           scp -i ~/.ssh/id_deploy -P "$SSH_PORT" .github/scripts/provision-https.sh "$SSH_USER@$SSH_HOST:/tmp/antrian-provision-https.sh"
           ssh -i ~/.ssh/id_deploy -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "DOMAIN='$DOMAIN' APP_PORT='$APP_PORT' SSL_EMAIL='$SSL_EMAIL' bash -lc 'bash /tmp/antrian-provision-https.sh'"
+            "DOMAIN='$DOMAIN' APP_PORT='$APP_PORT' SSL_EMAIL='$SSL_EMAIL' bash /tmp/antrian-provision-https.sh"
 
       - name: Ringkasan
         if: always()
