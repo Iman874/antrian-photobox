@@ -44,4 +44,9 @@ initDB().then(() => {
         console.log('===========================================');
         console.log('');
     });
-}).catch(console.error);
+}).catch((err) => {
+    // Tanpa exit, proses tetap "online" tanpa server.listen() sehingga nginx
+    // membalas 502. Kode keluar 1 membuat PM2 mengulang start setelah jeda.
+    console.error('[STARTUP] Gagal inisialisasi database:', err);
+    process.exit(1);
+});

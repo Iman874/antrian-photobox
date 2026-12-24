@@ -282,7 +282,9 @@ pm2 startup
 
 `--env production` penting: `env_production` di `ecosystem.config.js` berisi `NODE_ENV=production` dan `PORT=3000`. Tanpa flag itu proses jalan dengan `NODE_ENV=development`.
 
-`ecosystem.config.js` sudah berisi `name: 'antrian-photobox'`, `instances: 1`, `exec_mode: 'fork'`, `autorestart: true`, `watch: false`, `max_memory_restart: '500M'`. Pertahankan nilai itu, jangan diubah menjadi cluster.
+`ecosystem.config.js` sudah berisi `name: 'antrian-photobox'`, `instances: 1`, `exec_mode: 'fork'`, `autorestart: true`, `restart_delay: 3000`, `watch: false`, `max_memory_restart: '500M'`. Pertahankan nilai itu, jangan diubah menjadi cluster.
+
+`deploy-remote.sh` juga memasang drop-in `/etc/systemd/system/pm2-root.service.d/10-after-database.conf` berisi `After=` dan `Wants=` untuk unit `mysql.service`/`mariadb.service` yang ada di server. Tujuannya agar saat boot PM2 baru mulai setelah database siap. Bila drop-in diubah manual, jalankan `systemctl daemon-reload`.
 
 Perintah harian:
 
@@ -474,7 +476,7 @@ Kalau jumlah baris `users` bertambah tanpa ada yang membuat akun, itu perilaku s
 curl -s -o /dev/null -w "%{http_code}\n" https://translate.google.com
 ```
 
-**6. `Access denied` atau `ECONNREFUSED` saat start membuat PM2 restart-loop.** `initDB()` dipanggil sebelum `listen()` dan kegagalannya hanya `.catch(console.error)`. Ciri di log: baris `[DB]` lalu stack trace tanpa banner `Ready`, dan kolom restarts di `pm2 describe` terus naik. Penyebab tersering: grant host tidak mencakup `127.0.0.1` (bagian 5) atau `DB_HOST` di `.env` menunjuk alamat lain.
+**6. `Access denied` atau `ECONNREFUSED` saat start membuat proses keluar dengan kode 1 lalu PM2 mengulang.** `initDB()` dipanggil sebelum `listen()`; bila gagal, error dicatat dengan awalan `[STARTUP]` dan proses keluar, lalu PM2 mencoba lagi setelah `restart_delay` 3 detik. Ciri di log: `[STARTUP] Gagal inisialisasi database`, baris `[DB]`, dan kolom restarts di `pm2 describe` bertambah. Penyebab tersering: grant host tidak mencakup `127.0.0.1` (bagian 5) atau `DB_HOST` di `.env` menunjuk alamat lain.
 
 **7. `npm ci --omit=dev` tidak memasang PM2.** `pm2` terdaftar di `devDependencies` (`package.json`). PM2 harus global (`npm install -g pm2`) karena itu yang dipanggil `ecosystem.config.js`.
 
@@ -496,7 +498,7 @@ mysqldump -u root --single-transaction monf3757_antrian_photobox > /root/antrian
 
 **14. Deploy rutin tidak perlu menjalankan test berat.** Cukup `npm run test:unit`; `npm test` dan `npm run test:e2e` baru dipakai di mesin dev dengan DB buangan, sesuai gotcha 13.
 
-**15. `DB_PASS` yang mengandung `#` wajib dikutip di `.env`.** dotenv 16.6.1 memotong nilai tidak dikutip tepat di tanda `#` (terukur: `FAKE12#rest34` terbaca `"FAKE12"`). Karena `initDB()` dijalankan sebelum `listen()` dan kegagalannya hanya `.catch(console.error)`, akibatnya adalah PM2 berstatus online tanpa listener dan nginx membalas 502 — bukan pesan error yang jelas. Perbaikan cepat di server, tanpa perlu menampilkan password:
+**15. `DB_PASS` yang mengandung `#` wajib dikutip di `.env`.** dotenv 16.6.1 memotong nilai tidak dikutip tepat di tanda `#` (terukur: `FAKE12#rest34` terbaca `"FAKE12"`). Karena `initDB()` dijalankan sebelum `listen()`, kegagalan koneksi membuat proses keluar dengan kode 1 dan PM2 mengulang start tiap 3 detik; selama itu nginx membalas 502. Perbaikan cepat di server, tanpa perlu menampilkan password:
 
 ```bash
 sed -i -E 's/^DB_PASS=([^"][^[:space:]]*)[[:space:]]*$/DB_PASS="\1"/' .env
@@ -516,7 +518,7 @@ curl -s "http://127.0.0.1:3000/api/stats/Studio%20Utama"; echo
 | `Access denied for user` | grant tidak mencakup host koneksi | Tambah grant `@127.0.0.1` (bagian 5) |
 | Layar tidak update real-time | multi proses, atau buffering nginx | `instances: 1`, `proxy_buffering off`, lalu `curl -N` (bagian 10.5) |
 | Event SSE datang tertahan puluhan detik | `proxy_read_timeout` di bawah heartbeat 30s | Naikkan ke 600s, `nginx -t && systemctl reload nginx` |
-| 502 Bad Gateway | Node mati atau port tidak sama | `pm2 logs`, cocokkan `proxy_pass` dengan `PORT` |
+| 502 Bad Gateway | Aplikasi tidak listen di port 3000 (startup gagal/DB belum siap) atau port tidak sama | `pm2 logs antrian-photobox`, `pm2 describe antrian-photobox`, `ss -lntp \| grep :3000`, cocokkan `proxy_pass` dengan `PORT` |
 | Certbot gagal | DNS belum mengarah ke box ini | `nslookup antrian.photobox.monoframe.id 8.8.8.8` |
 | `conflicting server name` | vhost lain memakai `server_name` sama | `grep -rn server_name /etc/nginx/sites-enabled/` |
 | Tampilan kosong sebagian | browser tidak bisa akses CDN | bukan masalah server; cek `fonts.googleapis.com` dan `cdn.jsdelivr.net` |
@@ -580,7 +582,7 @@ Semua ini **otomatis** dipasang dan dijalankan workflow pada deploy pertama (dan
 | `.env` | Langkah "Pastikan .env ada" | Ditulis dari secrets bila belum ada |
 | Database + user + grant | `ensure-database.sh` | Idempotent, password disamakan dengan `.env` |
 | Tabel + seed admin | `initDB()` saat aplikasi start | Skema tidak ditulis manual |
-| Proses PM2 + `pm2 save` + autostart | `deploy-remote.sh` | 1 instance fork, sesuai batasan SSE |
+| Proses PM2 + `pm2 save` + autostart + urutan setelah database | `deploy-remote.sh` | 1 instance fork, sesuai batasan SSE; drop-in systemd `After=`/`Wants=` ke unit mysql/mariadb |
 | Vhost nginx + sertifikat HTTPS | `provision-https.sh` | Idempotent, tidak menimpa vhost lain |
 
 Batas yang perlu diketahui:
@@ -673,7 +675,7 @@ Izin token fine-grained yang dibutuhkan script: `Secrets` Read and write, `Varia
 7. **Kirim kode (rsync)** - `--delete`, mengecualikan `.env*`, `.github/`, `node_modules/`, `.git/`, `logs/`, `*.log`.
 8. **Pastikan `.env` ada** - ditulis dari secrets bila belum ada atau `sync_env` diminta; versi lama dicadang `.env.bak-<timestamp>`.
 9. **Pastikan database dan user siap** - `ensure-database.sh` dari nilai `.env`.
-10. **Pasang dependency, reload PM2, verifikasi sehat** - `npm ci --omit=dev`, `pm2 startOrReload`, tunggu HTTP 200 di `127.0.0.1:$APP_PORT`.
+10. **Pasang dependency, reload PM2, verifikasi sehat** - `npm ci --omit=dev`, `pm2 startOrReload`, pasang drop-in urutan start setelah database, tunggu HTTP 200 di `127.0.0.1:$APP_PORT`.
 11. **Provision nginx + HTTPS** - vhost, sertifikat, timer renewal, lalu cek `https://$DOMAIN`.
 12. **Ringkasan** - commit, server, port, domain, status.
 
@@ -729,7 +731,7 @@ nslookup antrian.photobox.monoframe.id 8.8.8.8
 | `.github/workflows/deploy.yml` | GitHub runner | Orkestrasi deploy: SSH, rsync, panggil skrip di server |
 | `.github/scripts/provision-server.sh` | server | Node tarball, npm, PM2, `pm2-logrotate`, rsync, klien mysql, MySQL/MariaDB (bila belum ada), nginx, certbot |
 | `.github/scripts/ensure-database.sh` | server | Baca `.env`, buat database/user/grant, samakan password, uji login |
-| `.github/scripts/deploy-remote.sh` | server | `npm ci --omit=dev`, `pm2 startOrReload`, health check HTTP 200 |
+| `.github/scripts/deploy-remote.sh` | server | `npm ci --omit=dev`, `pm2 startOrReload`, drop-in urutan database, health check HTTP 200 |
 | `.github/scripts/provision-https.sh` | server | Vhost nginx (SSE-ready), sertifikat Let's Encrypt, timer renewal |
 | `.github/scripts/setup-actions-env.py` | laptop | Isi secrets, variables, environment lewat REST API |
 

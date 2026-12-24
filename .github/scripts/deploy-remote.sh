@@ -3,9 +3,10 @@
 # setelah rsync kode selesai. Tugasnya: pasang dependency produksi, pastikan
 # autostart reboot, reload PM2, lalu memastikan aplikasi menjawab HTTP 200.
 #
-# Urutan penting: autostart dipasang SEBELUM aplikasi start. pm2 startup memicu
-# churn pada daemon PM2 (enable unit systemd, kadang restart daemon), sehingga
-# menjalankannya setelah aplikasi hidup memperpendek jendela kesehatan aplikasi.
+# Urutan penting: autostart dan urutan start terhadap database dipasang SEBELUM
+# aplikasi start. pm2 startup memicu churn pada daemon PM2 (enable unit systemd,
+# kadang restart daemon), sehingga menjalankannya setelah aplikasi hidup
+# memperpendek jendela kesehatan aplikasi.
 #
 # Variabel lingkungan:
 #   APP_DIR   (wajib) folder aplikasi di server
@@ -71,6 +72,34 @@ ensure_pm2_autostart() {
     return 1
 }
 
+# Mengurutkan pm2-root setelah unit database agar saat boot aplikasi tidak
+# start sebelum MySQL/MariaDB siap. Drop-in ditulis ulang tiap deploy sehingga
+# tetap ada meski pm2 startup membuat ulang unit.
+ensure_database_ordering() {
+    local unit units=() dropin_dir
+    for unit in mysql.service mariadb.service; do
+        if systemctl cat "$unit" >/dev/null 2>&1; then
+            units+=("$unit")
+        fi
+    done
+
+    if [ "${#units[@]}" -eq 0 ]; then
+        echo "[deploy] unit mysql/mariadb tidak ditemukan, urutan start $PM2_UNIT dilewati"
+        return 0
+    fi
+
+    dropin_dir="/etc/systemd/system/${PM2_UNIT}.service.d"
+    install -d -m 755 "$dropin_dir"
+    cat > "$dropin_dir/10-after-database.conf" <<EOF
+# Dipasang deploy-remote.sh: $PM2_UNIT harus mulai setelah database siap
+[Unit]
+After=${units[*]}
+Wants=${units[*]}
+EOF
+    systemctl daemon-reload
+    echo "[deploy] $PM2_UNIT diurutkan setelah: ${units[*]}"
+}
+
 health_code() {
     curl -s -o /dev/null -w '%{http_code}' \
         "http://127.0.0.1:$APP_PORT/api/stats/Studio%20Utama" 2>/dev/null || true
@@ -82,6 +111,12 @@ echo "[deploy] npm ci --omit=dev"
 npm ci --omit=dev
 
 ensure_pm2_autostart
+
+if [ "$(id -u)" -eq 0 ]; then
+    ensure_database_ordering
+else
+    echo "[deploy] bukan root: drop-in urutan database untuk $PM2_UNIT tidak dipasang" >&2
+fi
 
 echo "[deploy] reload PM2 ($APP_NAME)"
 pm2 startOrReload ecosystem.config.js --env production
